@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>8-bit CPU Simulator</title>
+<style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #f4f6f8; }
+    h2 { margin-top: 0; }
+    h3 { margin: 16px 0 6px; font-size: 15px; color: #444; }
+    .regs { display: flex; gap: 16px; margin: 16px 0; }
+    .reg {
+        background: white; border: 2px solid #333; border-radius: 8px;
+        width: 110px; padding: 10px; text-align: center;
+        transition: background 0.3s;
+    }
+    .reg .name { font-weight: bold; font-size: 14px; color: #555; }
+    .reg .val  { font-size: 32px; font-family: monospace; margin: 4px 0; }
+    .reg .bin  { font-size: 12px; font-family: monospace; color: #888; min-height: 14px; }
+    .changed { background: #ffe08a; }
+    button { padding: 8px 18px; font-size: 15px; margin-right: 6px; cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: 0.6; }
+    select { padding: 7px; font-size: 14px; }
+    #status { margin: 10px 0; font-weight: bold; }
+    .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+    .controls label { font-size: 14px; cursor: pointer; }
+    #runBtn { background: #2e9e5b; color: white; border: none; border-radius: 4px; }
+    #runBtn.running { background: #d9822b; }
+
+    .stages { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; }
+    .stage {
+        padding: 10px 22px; border: 2px solid #999; border-radius: 8px;
+        background: white; font-weight: bold; color: #666; transition: all 0.2s;
+    }
+    .stage.active { background: #4a90e2; color: white; border-color: #2a60a2; transform: scale(1.08); }
+    .arrow { font-size: 20px; color: #888; }
+    #explain { min-height: 22px; font-size: 14px; color: #222; background: #fff8dc;
+               border: 1px solid #e6d9a0; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
+
+    .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+    .mem { display: grid; grid-template-columns: 28px repeat(16, 34px); gap: 2px; }
+    .hdr { font-size: 11px; color: #888; text-align: center; line-height: 24px; }
+    .cell {
+        font-family: monospace; font-size: 13px; text-align: center;
+        background: white; border: 1px solid #ccc; border-radius: 3px;
+        line-height: 24px; color: #bbb;
+    }
+    .cell.nz { color: #222; }
+    .cell.pc { background: #4a90e2; color: white; border-color: #2a60a2; }
+    .cell.written { background: #ffe08a; color: #222; }
+
+    .legend { font-size: 12px; color: #555; margin-top: 8px; }
+    .legend span { display: inline-block; width: 12px; height: 12px;
+                   border: 1px solid #999; vertical-align: middle; margin: 0 4px 0 10px; }
+
+    #out { background: #1e1e1e; color: #9fef9f; padding: 10px;
+           width: 400px; height: 300px; overflow-y: auto; font-size: 13px; margin: 0; }
+
+    #editor { width: 320px; height: 230px; font-family: monospace; font-size: 14px;
+              padding: 8px; border: 2px solid #333; border-radius: 6px; resize: vertical; }
+    #asmMsg { font-size: 13px; margin: 6px 0; min-height: 18px; }
+    #asmMsg.err { color: #c0392b; font-weight: bold; white-space: pre-wrap; }
+    #asmMsg.ok { color: #2e7d32; font-weight: bold; }
+    #listing { background: white; border: 1px solid #ccc; border-radius: 6px; padding: 8px;
+               font-size: 12px; width: 320px; max-height: 160px; overflow-y: auto; margin: 0; }
+</style>
+</head>
+<body>
+<h2>8-bit CPU Simulator</h2>
+
+<div class="regs">
+    <div class="reg" id="boxA"><div class="name">A</div><div class="val"></div><div class="bin"></div></div>
+    <div class="reg" id="boxB"><div class="name">B</div><div class="val"></div><div class="bin"></div></div>
+    <div class="reg" id="boxPC"><div class="name">PC</div><div class="val"></div><div class="bin"></div></div>
+    <div class="reg" id="boxZ"><div class="name">Z flag</div><div class="val"></div><div class="bin"></div></div>
+    <div class="reg" id="boxC"><div class="name">C (carry)</div><div class="val"></div><div class="bin"></div></div>
+</div>
+
+<div class="stages">
+    <div class="stage" id="stF">1. Fetch</div><div class="arrow">→</div>
+    <div class="stage" id="stD">2. Decode</div><div class="arrow">→</div>
+    <div class="stage" id="stE">3. Execute</div>
+</div>
+<div id="explain">Click Step or Run to begin...</div>
+
+<div id="status"></div>
+
+<div class="controls">
+    <button id="stepBtn" onclick="manualStep()">Step</button>
+    <button id="runBtn" onclick="toggleRun()">Run</button>
+    <button onclick="doReset()">Reset</button>
+    <label>Speed:
+        <input type="range" id="speed" min="1" max="10" value="5">
+        <span id="speedTxt"></span>
+    </label>
+</div>
+<div class="controls">
+    <label><input type="radio" name="mode" value="A" onchange="doReset()"> Mode A: one tick = full instruction</label>
+    <label><input type="radio" name="mode" value="B" checked onchange="doReset()"> Mode B: one tick = one stage</label>
+    <label>Example:
+        <select id="progSel" onchange="loadPreset()">
+            <option value="count">Countdown (5 → 0)</option>
+            <option value="add">5 + 3</option>
+            <option value="custom">Custom (my own code)</option>
+        </select>
+    </label>
+</div>
+
+<div class="layout">
+    <div>
+        <h3>Program editor (assembly)</h3>
+        <textarea id="editor" spellcheck="false"></textarea>
+        <div><button onclick="loadFromEditor()">Assemble &amp; Load</button></div>
+        <div id="asmMsg"></div>
+        <h3>Machine code listing</h3>
+        <pre id="listing"></pre>
+    </div>
+    <div>
+        <h3>Memory (256 bytes)</h3>
+        <div class="mem" id="mem"></div>
+        <div class="legend">
+            <span style="background:#4a90e2"></span>PC (next instruction)
+            <span style="background:#ffe08a"></span>changed in this step
+        </div>
+    </div>
+    <div>
+        <h3>Execution log</h3>
+        <pre id="out"></pre>
+    </div>
+</div>
+
+<script>
+let cpu;
+let timers = [];       // timers for the stage animation (Mode A)
+let running = false;   // true while Run is active
+let runTimer = null;   // timer for the Run loop
+let loaded = null;     // last successfully assembled program {code, data, listing}
+
+// Instruction set: name, length in bytes, description
+const OPS = {
+    0x01: { n: "LDA",  len: 2, d: "load A from memory[addr]" },
+    0x02: { n: "LDB",  len: 2, d: "load B from memory[addr]" },
+    0x03: { n: "ADD",  len: 1, d: "A = A + B" },
+    0x04: { n: "SUB",  len: 1, d: "A = A - B" },
+    0x05: { n: "STA",  len: 2, d: "store A into memory[addr]" },
+    0x06: { n: "JMP",  len: 2, d: "PC = addr (unconditional jump)" },
+    0x07: { n: "JZ",   len: 2, d: "if Z = 1 then PC = addr" },
+    0x08: { n: "JNZ",  len: 2, d: "if Z = 0 then PC = addr" },
+    0x09: { n: "INC",  len: 1, d: "A = A + 1" },
+    0x0A: { n: "DEC",  len: 1, d: "A = A - 1" },
+    0x0B: { n: "AND",  len: 1, d: "A = A AND B (bitwise)" },
+    0x0C: { n: "OR",   len: 1, d: "A = A OR B (bitwise)" },
+    0xFF: { n: "HALT", len: 1, d: "stop the CPU" }
+};
+
+// Mnemonic -> opcode (built from OPS, so the two tables never disagree)
+const MNEMONICS = {};
+for (const op in OPS) MNEMONICS[OPS[op].n] = Number(op);
+
+// Example programs, written in assembly
+const EXAMPLES = {
+    count:
+"; Countdown from 5 to 0\n" +
+"DATA 20 5      ; mem[20] = 5\n" +
+"DATA 21 1      ; mem[21] = 1\n" +
+"\n" +
+"      LDA 20   ; A = 5\n" +
+"      LDB 21   ; B = 1\n" +
+"loop: SUB      ; A = A - B\n" +
+"      JNZ loop ; repeat until A = 0\n" +
+"      STA 22   ; save result\n" +
+"      HALT\n",
+    add:
+"; Add two numbers: 5 + 3\n" +
+"DATA 20 5\n" +
+"DATA 21 3\n" +
+"\n" +
+"      LDA 20\n" +
+"      LDB 21\n" +
+"      ADD\n" +
+"      STA 22   ; result goes to mem[22]\n" +
+"      HALT\n"
+};
+
+// number -> 2-digit hex string
+function hex(n) { return n.toString(16).toUpperCase().padStart(2, "0"); }
+// number -> 8-bit binary string
+function bin(n) { return n.toString(2).padStart(8, "0"); }
+
+// ---------- Assembler ----------
+
+// "20" -> 0x20, "0x20" -> 0x20, "#5" -> 5 (decimal). Returns null if invalid.
+function parseNum(tok) {
+    let v;
+    if (tok.startsWith("#")) {
+        if (!/^#\d+$/.test(tok)) return null;
+        v = parseInt(tok.slice(1), 10);
+    } else {
+        const t = tok.replace(/^0x/i, "");
+        if (!/^[0-9A-Fa-f]{1,2}$/.test(t)) return null;
+        v = parseInt(t, 16);
+    }
+    return v >= 0 && v <= 255 ? v : null;
+}
+
+// Two-pass assembler.
+// Pass 1: find the address of every label. Pass 2: produce the bytes.
+function assemble(src) {
+    const errors = [];
+    const items = [];        // {line, text, mnem, args, addr}
+    const labels = {};
+    let addr = 0;
+
+    const lines = src.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+        const lineNo = i + 1;
+        let text = lines[i].split(";")[0].trim();      // remove comment
+        if (text === "") continue;
+
+        // optional label at the start of the line
+        const m = text.match(/^([A-Za-z_]\w*):\s*(.*)$/);
+        if (m) {
+            if (labels[m[1]] !== undefined) errors.push("Line " + lineNo + ": duplicate label '" + m[1] + "'");
+            labels[m[1]] = addr;
+            text = m[2];
+            if (text === "") continue;
+        }
+
+        const parts = text.split(/\s+/);
+        const mnem = parts[0].toUpperCase();
+        const args = parts.slice(1);
+
+        if (mnem === "DATA") {
+            items.push({ line: lineNo, text: lines[i].trim(), mnem, args, addr: null });
+        } else if (MNEMONICS[mnem] !== undefined) {
+            const need = OPS[MNEMONICS[mnem]].len - 1;
+            if (args.length !== need) {
+                errors.push("Line " + lineNo + ": " + mnem + " needs " + need + " operand(s)");
+                continue;
+            }
+            items.push({ line: lineNo, text: lines[i].trim(), mnem, args, addr });
+            addr += 1 + need;
+        } else {
+            errors.push("Line " + lineNo + ": unknown instruction '" + parts[0] + "'");
+        }
+    }
+
+    if (addr > 256) errors.push("Program is too big (more than 256 bytes)");
+
+    const code = [];
+    const data = {};
+    const listing = [];
+
+    for (const it of items) {
+        if (it.mnem === "DATA") {
+            const a = parseNum(it.args[0] || "");
+            const v = parseNum(it.args[1] || "");
+            if (it.args.length !== 2 || a === null || v === null) {
+                errors.push("Line " + it.line + ": DATA needs 'addr value' (hex, or #decimal)");
+            } else {
+                data[a] = v;
+                listing.push("      DATA   mem[" + hex(a) + "] = " + hex(v));
+            }
+            continue;
+        }
+
+        const bytes = [MNEMONICS[it.mnem]];
+        if (it.args.length === 1) {
+            const arg = it.args[0];
+            let v = labels[arg] !== undefined ? labels[arg] : parseNum(arg);
+            if (v === null || v === undefined) {
+                errors.push("Line " + it.line + ": bad operand '" + arg + "'");
+                continue;
+            }
+            bytes.push(v);
+        }
+        for (const b of bytes) code[it.addr + bytes.indexOf(b)] = b;   // placeholder, fixed below
+        // write bytes in order (indexOf above can be wrong if two bytes are equal)
+        for (let k = 0; k < bytes.length; k++) code[it.addr + k] = bytes[k];
+
+        listing.push(hex(it.addr) + ":  " + bytes.map(hex).join(" ").padEnd(6) + "  " + it.text);
+    }
+
+    return { errors, code, data, listing };
+}
+
+// ---------- CPU ----------
+
+function cpuReset() {
+    cpu = { A: 0, B: 0, PC: 0, Z: 0, C: 0, halted: false,
+            mem: new Array(256).fill(0),
+            phase: 0,        // 0 = Fetch, 1 = Decode, 2 = Execute
+            ir: 0,           // instruction register (current opcode)
+            operand: null,   // address byte, if the instruction has one
+            pcBefore: 0 };   // PC where the current instruction started
+    for (const a in loaded.data) cpu.mem[a] = loaded.data[a];
+    for (let i = 0; i < loaded.code.length; i++) cpu.mem[i] = loaded.code[i];
+}
+
+// read one byte at PC, then increment PC (wraps at 8 bits)
+function fetchByte() {
+    const byte = cpu.mem[cpu.PC];
+    cpu.PC = (cpu.PC + 1) & 0xFF;
+    return byte;
+}
+
+// ---------- The 3 stages ----------
+
+function phaseFetch() {
+    cpu.pcBefore = cpu.PC;
+    cpu.ir = fetchByte();
+    cpu.operand = null;
+    const info = OPS[cpu.ir];
+    let t = "Fetch: mem[" + hex(cpu.pcBefore) + "] = " + hex(cpu.ir);
+    // 2-byte instructions: also fetch the operand byte
+    if (info && info.len === 2) {
+        cpu.operand = fetchByte();
+        t += ", operand = " + hex(cpu.operand);
+    }
+    t += "  (PC is now " + hex(cpu.PC) + ")";
+    cpu.phase = 1;
+    return t;
+}
+
+function phaseDecode() {
+    const info = OPS[cpu.ir];
+    cpu.phase = 2;
+    if (!info) return "Decode: " + hex(cpu.ir) + " is an unknown opcode!";
+    const arg = cpu.operand !== null ? " " + hex(cpu.operand) : "";
+    return "Decode: " + hex(cpu.ir) + " = " + info.n + arg + "  → " + info.d;
+}
+
+function phaseExecute() {
+    const addr = cpu.operand;
+    let t = "Execute: ";
+    switch (cpu.ir) {
+        case 0x01:
+            cpu.A = cpu.mem[addr]; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = mem[" + hex(addr) + "] = " + hex(cpu.A); break;
+        case 0x02:
+            cpu.B = cpu.mem[addr];
+            t += "B = mem[" + hex(addr) + "] = " + hex(cpu.B); break;
+        case 0x03: {
+            const s = cpu.A + cpu.B;
+            cpu.C = s > 255 ? 1 : 0;          // carry out of 8 bits
+            cpu.A = s & 0xFF; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A + B = " + hex(cpu.A) + (cpu.C ? "  (carry!)" : ""); break;
+        }
+        case 0x04:
+            cpu.C = cpu.A < cpu.B ? 1 : 0;    // borrow
+            cpu.A = (cpu.A - cpu.B) & 0xFF; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A - B = " + hex(cpu.A) + (cpu.C ? "  (borrow!)" : ""); break;
+        case 0x05:
+            cpu.mem[addr] = cpu.A;
+            t += "mem[" + hex(addr) + "] = A = " + hex(cpu.A); break;
+        case 0x06:
+            cpu.PC = addr;
+            t += "PC = " + hex(addr); break;
+        case 0x07:
+            if (cpu.Z === 1) { cpu.PC = addr; t += "Z=1, jump taken, PC = " + hex(addr); }
+            else t += "Z=0, jump not taken";
+            break;
+        case 0x08:
+            if (cpu.Z === 0) { cpu.PC = addr; t += "Z=0, jump taken, PC = " + hex(addr); }
+            else t += "Z=1, jump not taken";
+            break;
+        case 0x09:
+            cpu.A = (cpu.A + 1) & 0xFF; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A + 1 = " + hex(cpu.A); break;
+        case 0x0A:
+            cpu.A = (cpu.A - 1) & 0xFF; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A - 1 = " + hex(cpu.A); break;
+        case 0x0B:
+            cpu.A = cpu.A & cpu.B; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A AND B = " + hex(cpu.A); break;
+        case 0x0C:
+            cpu.A = cpu.A | cpu.B; cpu.Z = cpu.A === 0 ? 1 : 0;
+            t += "A = A OR B = " + hex(cpu.A); break;
+        case 0xFF:
+            cpu.halted = true; t += "CPU halted"; break;
+        default:
+            cpu.halted = true; t += "unknown opcode, CPU halted";
+    }
+    cpu.phase = 0;
+    return t;
+}
+
+// ---------- Graphics ----------
+
+// update one register box (value, binary text, highlight if changed)
+function setBox(id, value, binText, changed) {
+    const box = document.getElementById(id);
+    box.querySelector(".val").textContent = value;
+    box.querySelector(".bin").textContent = binText;
+    box.classList.toggle("changed", !!changed);
+}
+
+function makeDiv(cls, text) {
+    const d = document.createElement("div");
+    d.className = cls;
+    d.textContent = text;
+    return d;
+}
+
+// build the 16x16 memory grid once, at page load
+function buildGrid() {
+    const grid = document.getElementById("mem");
+    grid.innerHTML = "";
+    grid.appendChild(makeDiv("hdr", ""));
+    for (let c = 0; c < 16; c++) grid.appendChild(makeDiv("hdr", c.toString(16).toUpperCase()));
+    for (let r = 0; r < 16; r++) {
+        grid.appendChild(makeDiv("hdr", hex(r * 16)));
+        for (let c = 0; c < 16; c++) {
+            const d = makeDiv("cell", "00");
+            d.id = "m" + (r * 16 + c);
+            grid.appendChild(d);
+        }
+    }
+}
+
+// prevMem = copy of memory before the step (null after reset)
+function renderMem(prevMem) {
+    for (let i = 0; i < 256; i++) {
+        const cell = document.getElementById("m" + i);
+        cell.textContent = hex(cpu.mem[i]);
+        cell.classList.toggle("nz", cpu.mem[i] !== 0);
+        cell.classList.toggle("pc", i === cpu.PC);
+        cell.classList.toggle("written", !!prevMem && prevMem[i] !== cpu.mem[i]);
+    }
+}
+
+// prev = registers before the step (null after reset)
+function render(prev, prevMem) {
+    setBox("boxA",  hex(cpu.A),  bin(cpu.A),  prev && prev.A  !== cpu.A);
+    setBox("boxB",  hex(cpu.B),  bin(cpu.B),  prev && prev.B  !== cpu.B);
+    setBox("boxPC", hex(cpu.PC), bin(cpu.PC), prev && prev.PC !== cpu.PC);
+    setBox("boxZ",  cpu.Z,       "",          prev && prev.Z  !== cpu.Z);
+    setBox("boxC",  cpu.C,       "",          prev && prev.C  !== cpu.C);
+    renderMem(prevMem);
+    document.getElementById("status").textContent =
+        cpu.halted ? "Status: HALTED" : "Status: RUNNING";
+    updateBtn();
+}
+
+// n = 0, 1, 2 highlights that stage; -1 clears all
+function setStage(n) {
+    ["stF", "stD", "stE"].forEach((id, i) =>
+        document.getElementById(id).classList.toggle("active", i === n));
+}
+
+function clearTimers() { timers.forEach(clearTimeout); timers = []; }
+
+function getMode() {
+    return document.querySelector('input[name="mode"]:checked').value;
+}
+
+// update the Step and Run button labels
+function updateBtn() {
+    if (!cpu) return;
+    const b = document.getElementById("stepBtn");
+    const r = document.getElementById("runBtn");
+    if (cpu.halted) {
+        b.textContent = "Halted";
+        b.disabled = true;
+        r.disabled = true;
+    } else {
+        b.disabled = false;
+        r.disabled = false;
+        if (getMode() === "A") b.textContent = "Step (full instruction)";
+        else b.textContent = "Next: " + ["Fetch", "Decode", "Execute"][cpu.phase];
+    }
+    r.textContent = running ? "Pause" : "Run";
+    r.classList.toggle("running", running);
+}
+
+// append a line to the log and the explanation bar
+function log(text) {
+    const out = document.getElementById("out");
+    out.textContent += text + "\n";
+    out.scrollTop = out.scrollHeight;
+    document.getElementById("explain").textContent = text;
+}
+
+// ---------- Stepping ----------
+
+function doStep() {
+    if (cpu.halted) return;
+    clearTimers();
+    const prev = { A: cpu.A, B: cpu.B, PC: cpu.PC, Z: cpu.Z, C: cpu.C };
+    const prevMem = cpu.mem.slice();
+
+    if (getMode() === "B") {
+        // one tick = one stage
+        const p = cpu.phase;
+        let t;
+        if (p === 0) t = phaseFetch();
+        else if (p === 1) t = phaseDecode();
+        else t = phaseExecute();
+        setStage(p);
+        log(t);
+        if (p === 2) document.getElementById("out").textContent += "\n";
+    } else {
+        // one tick = full instruction (stages light up one after another)
+        log(phaseFetch());
+        log(phaseDecode());
+        log(phaseExecute());
+        document.getElementById("out").textContent += "\n";
+        setStage(0);
+        timers.push(setTimeout(() => setStage(1), 300));
+        timers.push(setTimeout(() => setStage(2), 600));
+        timers.push(setTimeout(() => setStage(-1), 1000));
+    }
+    render(prev, prevMem);
+}
+
+// Step button: pause any running loop, then do one step
+function manualStep() {
+    stopRun();
+    doStep();
+}
+
+// ---------- Run / Pause ----------
+
+// speed slider 1..10 -> delay between ticks (1000 ms ... 100 ms)
+function getDelay() {
+    return 1100 - Number(document.getElementById("speed").value) * 100;
+}
+
+function updateSpeedText() {
+    document.getElementById("speedTxt").textContent = getDelay() + " ms/tick";
+}
+
+function runTick() {
+    if (!running) return;
+    doStep();
+    if (cpu.halted) {
+        stopRun();
+        return;
+    }
+    // read the delay each time, so the slider works while running
+    runTimer = setTimeout(runTick, getDelay());
+}
+
+function startRun() {
+    if (cpu.halted) return;
+    running = true;
+    updateBtn();
+    runTick();
+}
+
+function stopRun() {
+    running = false;
+    clearTimeout(runTimer);
+    runTimer = null;
+    updateBtn();
+}
+
+function toggleRun() {
+    if (running) stopRun();
+    else startRun();
+}
+
+// ---------- Editor / loading ----------
+
+function showMsg(text, isError) {
+    const m = document.getElementById("asmMsg");
+    m.textContent = text;
+    m.className = isError ? "err" : "ok";
+}
+
+// assemble the editor text; on success load it into the CPU
+function loadFromEditor() {
+    const result = assemble(document.getElementById("editor").value);
+    if (result.errors.length > 0) {
+        showMsg(result.errors.join("\n"), true);   // keep the old program
+        return;
+    }
+    loaded = result;
+    document.getElementById("listing").textContent = result.listing.join("\n");
+    showMsg("Assembled OK: " + result.code.length + " bytes of code", false);
+    doReset();
+}
+
+// put an example into the editor and load it
+function loadPreset() {
+    const v = document.getElementById("progSel").value;
+    if (v === "custom") return;
+    document.getElementById("editor").value = EXAMPLES[v];
+    loadFromEditor();
+}
+
+// Reset: restart the currently loaded program
+function doReset() {
+    stopRun();
+    clearTimers();
+    cpuReset();
+    document.getElementById("out").textContent = "";
+    document.getElementById("explain").textContent = "Click Step or Run to begin...";
+    setStage(-1);
+    render(null, null);
+}
+
+document.getElementById("speed").addEventListener("input", updateSpeedText);
+// typing in the editor means the program is now "custom"
+document.getElementById("editor").addEventListener("input", () => {
+    document.getElementById("progSel").value = "custom";
+});
+
+buildGrid();
+updateSpeedText();
+loadPreset();
+</script>
+</body>
+</html>
